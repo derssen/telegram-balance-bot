@@ -61,6 +61,7 @@ class Config:
         'Wazzup24 Баланс номера': 'RUB',
         'DIDWW': 'USD',
         'Streamtele': 'UAH',
+        'Didlogic': 'USD',
         'Callii': 'USD',
         'Make': 'Ops',
     }
@@ -94,12 +95,16 @@ class Config:
     # Скриншоты в утреннем отчёте: always | fallback | never
     SCREENSHOT_MODE: str = _parse_screenshot_mode(os.getenv("SCREENSHOT_MODE", "always"))
 
+    # Сумма пополнения Streamtele в ссылке на оплату, ₴ (целое)
+    STREAMTELE_TOPUP_AMOUNT: int = int(os.getenv("STREAMTELE_TOPUP_AMOUNT", 1500))
+
     # Пороги низкого баланса по сервисам (имя сервиса в БД -> порог в его валюте)
     THRESHOLDS: dict = {
         'Callii': float(os.getenv("THRESHOLD_CALLII", 10)),
         'Wazzup24 Баланс номера': float(os.getenv("THRESHOLD_WAZZUP", 600)),
-        'Streamtele': float(os.getenv("THRESHOLD_STREAMTELE", 1500)),
+        'Streamtele': float(os.getenv("THRESHOLD_STREAMTELE", 100)),
         'DIDWW': float(os.getenv("THRESHOLD_DIDWW", 45)),
+        'Didlogic': float(os.getenv("THRESHOLD_DIDLOGIC", 10)),
         'Zadarma': float(os.getenv("THRESHOLD_ZADARMA", 10)),
         'Make': float(os.getenv("THRESHOLD_MAKE", 2000)),
     }

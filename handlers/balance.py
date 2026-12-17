@@ -16,7 +16,7 @@ from services.monitor import (
 router = Router()
 
 DISPLAY_ORDER = [
-    'Zadarma', 'DIDWW', 'Make', 'Streamtele',
+    'Zadarma', 'DIDWW', 'Didlogic', 'Make', 'Streamtele',
     'Callii', 'Wazzup24 Баланс номера', 'Wazzup24 Подписка',
 ]
 

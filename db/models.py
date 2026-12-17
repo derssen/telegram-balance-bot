@@ -13,11 +13,13 @@ TIMEZONE = pytz.timezone('Asia/Makassar')
 
 Base = declarative_base()
 
-# Сервисы, чьи балансы теперь читаются через Apify
+# Сервисы, чьи балансы с v1 читаются через Apify (флаги сброшены миграцией v1)
 APIFY_SERVICE_NAMES = ('Callii', 'Streamtele', 'Wazzup24 Баланс номера', 'Wazzup24 Подписка')
+# API-сервисы, чьи старые флаги сбрасывает миграция v2
+API_SERVICE_NAMES = ('Zadarma', 'DIDWW', 'Make')
 
 # Версия схемы в PRAGMA user_version: одноразовые шаги миграции не повторяются
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class Service(Base):
@@ -98,6 +100,7 @@ async def initialize_services(SessionLocal):
             {'name': 'Wazzup24 Баланс номера', 'last_balance': 0.0, 'currency': 'RUB', 'daily_cost': SETTINGS.WAZZUP_DAILY_COST},
             {'name': 'Callii', 'last_balance': 0.0, 'currency': 'USD', 'daily_cost': SETTINGS.CALLII_DAILY_COST},
             {'name': 'Streamtele', 'last_balance': 0.0, 'currency': 'UAH', 'monthly_fee': SETTINGS.STREAMTELE_MONTHLY_FEE},
+            {'name': 'Didlogic', 'last_balance': 0.0, 'currency': 'USD', 'monthly_fee': 8.0},
         ]
 
         for data in services_to_add:
@@ -117,6 +120,13 @@ async def initialize_services(SessionLocal):
                 f"UPDATE services SET low_balance_alert_sent = 0 WHERE name IN ({names})"
             ))
             logger.info("Миграция v1: сброшены флаги низкого баланса Callii, Streamtele, Wazzup.")
+        if version < 2:
+            # Флаги Zadarma, DIDWW, Make остались с прежней логики (до порогов по сервисам)
+            names = ", ".join(f"'{n}'" for n in API_SERVICE_NAMES)
+            await session.execute(text(
+                f"UPDATE services SET low_balance_alert_sent = 0 WHERE name IN ({names})"
+            ))
+            logger.info("Миграция v2: сброшены флаги низкого баланса Zadarma, DIDWW, Make.")
         if version < SCHEMA_VERSION:
             await session.execute(text(f"PRAGMA user_version = {SCHEMA_VERSION}"))
             await session.commit()

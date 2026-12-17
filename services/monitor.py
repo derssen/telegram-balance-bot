@@ -140,11 +140,15 @@ async def safe_send(bot: Bot, text: str) -> bool:
         return False
 
 
-def _low_balance_message(service: Service, threshold: float) -> str:
+def balance_with_threshold(service: Service, threshold: float) -> str:
+    return (f"Остаток: {fmt_amount(service.last_balance, service.currency)}"
+            f" (порог {fmt_threshold(threshold, service.currency)})")
+
+
+def low_balance_message(service: Service, threshold: float) -> str:
     lines = [
         f"⚠️ <b>Низкий баланс: {html.escape(display_name(service.name))}</b>",
-        f"Остаток: {fmt_amount(service.last_balance, service.currency)}",
-        f"Порог: {fmt_threshold(threshold, service.currency)}",
+        balance_with_threshold(service, threshold),
     ]
     forecast = forecast_text(service.last_balance, service.daily_cost)
     if forecast:
@@ -174,10 +178,16 @@ def _read_error_line(service: Service) -> str:
 
 # --- Применение результатов ---
 
-async def apply_readings(bot: Bot, session: AsyncSession, readings: dict) -> None:
-    """readings: имя сервиса в БД -> Reading. Пишет в БД, шлёт оповещения, коммитит."""
+async def apply_readings(bot: Bot, session: AsyncSession, readings: dict,
+                         defer_low_alerts: frozenset = frozenset()) -> list:
+    """
+    readings: имя сервиса в БД -> Reading. Пишет в БД, шлёт оповещения, коммитит.
+    Для сервисов из defer_low_alerts оповещение о низком балансе не отправляется,
+    а их имена возвращаются: вызывающий отправит его сам (и сам поставит флаг).
+    """
     services = {s.name: s for s in (await session.execute(select(Service))).scalars().all()}
     newly_failed = []
+    deferred = []
 
     for name, reading in readings.items():
         service = services.get(name)
@@ -186,7 +196,8 @@ async def apply_readings(bot: Bot, session: AsyncSession, readings: dict) -> Non
             continue
         try:
             if reading.ok:
-                await _apply_success(bot, service, reading)
+                if await _apply_success(bot, service, reading, defer=name in defer_low_alerts):
+                    deferred.append(name)
             else:
                 service.last_check_error = reading.error or "неизвестная ошибка"
                 logger.warning(f"Не удалось прочитать {name}: {service.last_check_error}")
@@ -202,9 +213,11 @@ async def apply_readings(bot: Bot, session: AsyncSession, readings: dict) -> Non
                 s.read_error_alert_sent = True
 
     await session.commit()
+    return deferred
 
 
-async def _apply_success(bot: Bot, service: Service, reading: Reading) -> None:
+async def _apply_success(bot: Bot, service: Service, reading: Reading, defer: bool = False) -> bool:
+    """Возвращает True, если оповещение о низком балансе отложено (defer)."""
     if service.last_check_error is not None:
         service.read_recovered_at = now_local()
         logger.info(f"Чтение {service.name} восстановлено")
@@ -219,7 +232,7 @@ async def _apply_success(bot: Bot, service: Service, reading: Reading) -> None:
                 and service.subscription_alert_for != service.subscription_end):
             if await safe_send(bot, _subscription_message(service)):
                 service.subscription_alert_for = service.subscription_end
-        return
+        return False
 
     service.last_balance = reading.balance
     if reading.reset_at is not None:
@@ -227,15 +240,18 @@ async def _apply_success(bot: Bot, service: Service, reading: Reading) -> None:
 
     threshold = threshold_for(service.name)
     if threshold is None or reading.balance is None:
-        return
+        return False
     if reading.balance < threshold:
         if not service.low_balance_alert_sent:
-            if await safe_send(bot, _low_balance_message(service, threshold)):
+            if defer:
+                return True
+            if await safe_send(bot, low_balance_message(service, threshold)):
                 service.low_balance_alert_sent = True
                 logger.warning(f"Оповещение о низком балансе: {service.name}")
     elif service.low_balance_alert_sent:
         service.low_balance_alert_sent = False
         logger.info(f"Баланс {service.name} выше порога, флаг сброшен")
+    return False
 
 
 def readings_from_apify(result: ApifyResult) -> dict:
@@ -244,8 +260,10 @@ def readings_from_apify(result: ApifyResult) -> dict:
     callii = result.services['callii']
     wazzup = result.services['wazzup']
     streamtele = result.services['streamtele']
+    didlogic = result.services['didlogic']
 
-    for name, data in (('Callii', callii), ('Wazzup24 Баланс номера', wazzup), ('Streamtele', streamtele)):
+    for name, data in (('Callii', callii), ('Wazzup24 Баланс номера', wazzup),
+                       ('Streamtele', streamtele), ('Didlogic', didlogic)):
         readings[name] = Reading(ok=data.ok, balance=data.balance, error=data.error, checked_at=data.checked_at)
 
     if wazzup.subscription_found:
@@ -259,8 +277,9 @@ def readings_from_apify(result: ApifyResult) -> dict:
     return readings
 
 
-async def apply_apify_result(bot: Bot, session: AsyncSession, result: ApifyResult) -> None:
-    await apply_readings(bot, session, readings_from_apify(result))
+async def apply_apify_result(bot: Bot, session: AsyncSession, result: ApifyResult,
+                             defer_low_alerts: frozenset = frozenset()) -> list:
+    return await apply_readings(bot, session, readings_from_apify(result), defer_low_alerts)
 
 
 async def read_api_services() -> dict:

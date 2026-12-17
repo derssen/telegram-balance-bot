@@ -10,6 +10,10 @@ from db.models import Service
 from handlers.balance import get_balance_report_text
 from services.apify_export import ApifyResult, fetch_apify_balances
 from services.monitor import apply_apify_result, check_api_services, safe_send
+from services import streamtele_pay
+
+# Оповещение о низком балансе этих сервисов отправляется после проверки отдельно (со ссылкой на оплату)
+DEFERRED_LOW_ALERTS = frozenset({streamtele_pay.SERVICE_NAME})
 
 logger = logging.getLogger(__name__)
 
@@ -24,15 +28,32 @@ async def check_all_balances(bot: Bot, session_factory):
         logger.exception(f"Ошибка проверки API-балансов: {e}")
 
 
-async def check_apify_balances(bot: Bot, session_factory) -> ApifyResult:
-    """Запуск Apify и обработка балансов Callii, Wazzup, Streamtele (без отчёта)."""
+async def _apify_check(bot: Bot, session_factory):
+    """Запуск Apify и обработка балансов. Возвращает (результат, отложенные оповещения)."""
     logger.info("🔍 Проверка балансов через Apify...")
     result = await fetch_apify_balances()
+    deferred = []
     try:
         async with session_factory() as session:
-            await apply_apify_result(bot, session, result)
+            deferred = await apply_apify_result(bot, session, result, DEFERRED_LOW_ALERTS)
     except Exception as e:
         logger.exception(f"Ошибка обработки результата Apify: {e}")
+    return result, deferred
+
+
+async def send_deferred_alerts(bot: Bot, session_factory, deferred: list) -> None:
+    """Вызывается после завершения обычной проверки (блокировка Apify уже свободна)."""
+    if streamtele_pay.SERVICE_NAME in deferred:
+        try:
+            await streamtele_pay.send_low_balance_alert(bot, session_factory)
+        except Exception as e:
+            logger.exception(f"Ошибка оповещения Streamtele: {e}")
+
+
+async def check_apify_balances(bot: Bot, session_factory) -> ApifyResult:
+    """Проверка через Apify (без отчёта): Callii, Wazzup, Streamtele, Didlogic."""
+    result, deferred = await _apify_check(bot, session_factory)
+    await send_deferred_alerts(bot, session_factory, deferred)
     return result
 
 
@@ -42,7 +63,7 @@ async def send_morning_report(bot: Bot, session_factory):
     затем скриншоты по SCREENSHOT_MODE.
     """
     logger.info("🌅 Утренний отчёт...")
-    result = await check_apify_balances(bot, session_factory)
+    result, deferred = await _apify_check(bot, session_factory)
     await check_all_balances(bot, session_factory)
 
     try:
@@ -63,6 +84,8 @@ async def send_morning_report(bot: Bot, session_factory):
 
     await send_screenshots(bot, result)
     logger.info("✅ Утренний отчёт отправлен.")
+    # Ссылка на оплату — только при новом пересечении порога и уже после отчёта
+    await send_deferred_alerts(bot, session_factory, deferred)
 
 
 async def send_screenshots(bot: Bot, result: ApifyResult, mode: str = None):

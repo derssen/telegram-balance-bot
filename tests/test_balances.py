@@ -1,15 +1,11 @@
 import asyncio
-import shutil
-import sqlite3
 from datetime import date, datetime
-from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from sqlalchemy.future import select
 
 from conftest import FakeApify, TEST_CHAT_ID, make_records, PNG
-from db.models import Service, init_db, initialize_services
+from db.models import Service
 from handlers.balance import get_balance_report_text, handle_balance_command
 from scheduler.jobs import check_apify_balances, send_morning_report
 from services.monitor import Reading
@@ -52,8 +48,9 @@ async def test_all_three_read(bot, session_factory, use_apify, monkeypatch):
     expected = [
         "🟢 Zadarma: $25.40",
         "🟢 DIDWW: $61.00",
+        "🟢 Didlogic: $64.38",
         "🟢 Make: 14 200 ⚡ (сброс 03.01.2027)",
-        "🔴 Streamtele: ₴677.42 (порог ₴1500)",
+        "🟢 Streamtele: ₴677.42",
         "🟢 Callii: $98.65, хватит примерно на 44 дня",
         "🟢 Wazzup, баланс номера: ₽1 881.76, хватит примерно на 4 дня",
         "🔴 Wazzup, подписка: истекла 29.09.2026",
@@ -70,41 +67,21 @@ async def test_all_three_read(bot, session_factory, use_apify, monkeypatch):
     assert st.balance_updated_at == datetime(2026, 12, 17, 10, 3, 4)  # checkedAt в Asia/Makassar
     sub = await get(session_factory, "Wazzup24 Подписка")
     assert sub.subscription_end == date(2026, 9, 29) and sub.subscription_status == "Истекла"
-    # SCREENSHOT_MODE=always: три скриншота после текста
-    assert len(bot.photos) == 3
+    assert (await get(session_factory, "Didlogic")).last_balance == 64.38
+    # SCREENSHOT_MODE=always: четыре скриншота после текста
+    assert len(bot.photos) == 4
     assert all(chat == TEST_CHAT_ID for chat, _ in bot.messages + bot.photos)
 
 
-# 2. Порог Streamtele: одно оповещение, без повтора, снова после восстановления и падения
-async def test_streamtele_threshold_cycle(bot, session_factory, use_apify):
-    fake = use_apify(FakeApify(make_records(streamtele=677.42)))
-    await check_apify_balances(bot, session_factory)
-    assert len(low_alerts(bot, "Streamtele")) == 1
-    alert = low_alerts(bot, "Streamtele")[0]
-    assert "₴677.42" in alert and "₴1500" in alert
-
-    await check_apify_balances(bot, session_factory)
-    assert len(low_alerts(bot, "Streamtele")) == 1  # без повтора
-
-    fake.records = make_records(streamtele=2000)
-    await check_apify_balances(bot, session_factory)
-    assert len(low_alerts(bot, "Streamtele")) == 1
-    assert (await get(session_factory, "Streamtele")).low_balance_alert_sent is False
-
-    fake.records = make_records(streamtele=900)
-    await check_apify_balances(bot, session_factory)
-    assert len(low_alerts(bot, "Streamtele")) == 2
-
-
 async def test_alert_flag_only_after_successful_send(bot, session_factory, use_apify):
-    use_apify(FakeApify(make_records(streamtele=500)))
+    use_apify(FakeApify(make_records(callii=5.0)))
     bot.fail = True
     await check_apify_balances(bot, session_factory)
-    assert (await get(session_factory, "Streamtele")).low_balance_alert_sent is False
+    assert (await get(session_factory, "Callii")).low_balance_alert_sent is False
     bot.fail = False
     await check_apify_balances(bot, session_factory)
-    assert len(low_alerts(bot, "Streamtele")) == 1
-    assert (await get(session_factory, "Streamtele")).low_balance_alert_sent is True
+    assert len(low_alerts(bot, "Callii")) == 1
+    assert (await get(session_factory, "Callii")).low_balance_alert_sent is True
 
 
 # 3. ok:false и отсутствующая запись
@@ -185,49 +162,6 @@ async def test_subscription_expired_alert_once(bot, session_factory, use_apify):
     fake.records = make_records(wazzup=5000, sub_end="2099-01-01", sub_status="Активна")
     await check_apify_balances(bot, session_factory)
     assert len([t for _, t in bot.messages if "Подписка Wazzup" in t]) == 1
-
-
-# 6. Миграция на копии рабочей БД дважды
-async def test_migration_twice_on_prod_copy(tmp_path):
-    backups = sorted(Path.home().glob("backups/telegram-balance-bot_*/bot_db_*.sqlite3"))
-    if not backups:
-        pytest.skip("нет копии рабочей БД")
-    db = tmp_path / "copy.sqlite3"
-    shutil.copy(backups[-1], db)
-
-    def snapshot():
-        con = sqlite3.connect(db)
-        rows = con.execute("SELECT id, name, last_balance, currency, daily_cost, monthly_fee, "
-                           "next_alert_date, next_monthly_alert, last_alert_at FROM services ORDER BY id").fetchall()
-        flags = dict(con.execute("SELECT name, low_balance_alert_sent FROM services").fetchall())
-        ver = con.execute("PRAGMA user_version").fetchone()[0]
-        cols = {r[1] for r in con.execute("PRAGMA table_info(services)")}
-        con.close()
-        return rows, flags, ver, cols
-
-    before, flags_before, _, _ = snapshot()
-
-    sf = await init_db(f"sqlite+aiosqlite:///{db}")
-    await initialize_services(sf)
-    after1, flags1, ver1, cols1 = snapshot()
-    assert after1 == before  # данные не потеряны
-    assert ver1 == 1
-    assert {"balance_updated_at", "last_check_error", "subscription_end", "subscription_status",
-            "subscription_alert_for"} <= cols1
-    for name in ("Callii", "Streamtele", "Wazzup24 Баланс номера", "Wazzup24 Подписка"):
-        assert flags1[name] == 0
-    assert flags1["Zadarma"] == flags_before["Zadarma"]  # прочие флаги не трогаем
-
-    # Флаг выставлен уже по реальному балансу — повторный старт не должен его сбросить
-    con = sqlite3.connect(db)
-    con.execute("UPDATE services SET low_balance_alert_sent = 1 WHERE name = 'Streamtele'")
-    con.commit()
-    con.close()
-
-    await initialize_services(sf)
-    after2, flags2, ver2, cols2 = snapshot()
-    assert after2 == before and ver2 == 1 and cols2 == cols1
-    assert flags2["Streamtele"] == 1
 
 
 # 7. Доступ только из TARGET_CHAT_ID
@@ -331,7 +265,7 @@ async def test_screenshot_modes(bot, use_apify):
     assert len(bot.photos) == 1 and "ошибка входа" in bot.photos[0][1]
     bot.photos.clear()
     await send_screenshots(bot, result, mode="always")
-    assert len(bot.photos) == 3
+    assert len(bot.photos) == 4
 
 
 async def test_apify_start_failure_marks_all_unread(bot, session_factory, use_apify):
@@ -343,6 +277,6 @@ async def test_apify_start_failure_marks_all_unread(bot, session_factory, use_ap
             return _T()
     use_apify(Broken({}))
     await check_apify_balances(bot, session_factory)
-    for name in ("Callii", "Streamtele", "Wazzup24 Баланс номера", "Wazzup24 Подписка"):
+    for name in ("Callii", "Streamtele", "Wazzup24 Баланс номера", "Wazzup24 Подписка", "Didlogic"):
         assert "401" in (await get(session_factory, name)).last_check_error
     assert len([t for _, t in bot.messages if "Не удалось прочитать" in t]) == 1

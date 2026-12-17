@@ -13,6 +13,7 @@ from config import SETTINGS
 from db.models import init_db, initialize_services
 from scheduler.jobs import check_all_balances, check_apify_balances, send_morning_report
 from handlers import balance as balance_handlers
+from handlers import streamtele as streamtele_handlers
 
 # Logging configuration
 logging.basicConfig(
@@ -74,6 +75,7 @@ async def command_start_handler(message: types.Message) -> None:
 
 def setup_dispatcher(session_factory) -> Dispatcher:
     dp = Dispatcher(storage=MemoryStorage())
+    dp["session_factory"] = session_factory  # для фоновых задач из обработчиков
 
     chat_filter = TargetChatFilter()
     dp.message.outer_middleware(chat_filter)
@@ -81,6 +83,7 @@ def setup_dispatcher(session_factory) -> Dispatcher:
     dp.update.middleware(DBSessionMiddleware(session_factory))
 
     dp.include_router(balance_handlers.router)
+    dp.include_router(streamtele_handlers.router)
     dp.message.register(command_start_handler, Command("start"))
     return dp
 
