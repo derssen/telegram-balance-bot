@@ -114,6 +114,8 @@
 - Push: ключ `~/.ssh/id_rsa` (`github-actions`, SHA256:maENBv…) GitHub не принимает.
   Создан отдельный deploy-ключ `~/.ssh/telegram_balance_bot_deploy` (ed25519, SHA256:eKQpH/…) и SSH-алиас `github-balance-bot` в `~/.ssh/config`. Ждём, когда ключ добавят в Deploy keys с правом записи.
 - В чат отправлен свежий отчёт и проверочное сообщение Streamtele с уже полученной ссылкой (без нового `paylink`).
+- Пользователь добавил deploy-ключ `telegram_balance_bot_deploy`. Ветка `feature/apify-real-balances` запушена на GitHub.
+  `origin` теперь смотрит на `github-balance-bot:derssen/telegram-balance-bot.git`. Merge в `main` не делался.
 
 ### Открытые вопросы
 - [x] Второй экземпляр отключён отзывом токена.
