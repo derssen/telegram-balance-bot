@@ -1,0 +1,77 @@
+# Журнал работы: перевод бота на реальные балансы из Apify
+
+Задание: `prompt-balance-bot.md`. Ветка: `feature/apify-real-balances`. Секреты (токены, пароли) сюда не пишем.
+
+## 17.12.2026
+
+### Состояние сервера до начала
+- Бот не работал с 15.09.2026: user-юнит `~/.config/systemd/user/estetico_balance_bot.service` в `failed` / `disabled`.
+  Причина: `venv/` перенесён с другого сервера (`/home/bot/...`, Python 3.12), а здесь Python 3.11, поэтому `import aiogram` падал.
+  Рабочее окружение здесь: `myvenv/` (Python 3.11).
+- Код со скриншотами Apify лежал незакоммиченным; зафиксирован коммитом `3ae1f1f` как исходная точка.
+- `.github/workflows/deploy.yml` деплоит при push в `main` на `/home/bot/telegram-balance-bot` (не этот сервер) и перезапускает системный сервис.
+- Расчётные балансы в БД ушли в минус (Callii −432, Wazzup −74 523).
+
+### Бэкапы: `~/backups/telegram-balance-bot_2026-12-17/`
+- `code.tar.gz`: код без venv;
+- `bot_db_2026-12-17.sqlite3`: БД до миграции;
+- `estetico_balance_bot.service`: исходный юнит;
+- `env_before_token_change`: `.env` до замены токена Apify (права 600).
+
+### Сделано
+- В `myvenv` поставлены `apscheduler==3.11.2`, `apify-client==3.6.0`, `pytest`, `pytest-asyncio`.
+- Коммит `3c3d070`, по файлам:
+  - `services/apify_export.py`: ApifyClientAsync, один запуск за раз, таймауты, чтение записей при неуспешном статусе;
+  - `services/monitor.py`: запись балансов в БД и оповещения;
+  - `db/models.py`: миграция и одноразовый сброс флагов (`PRAGMA user_version = 1`);
+  - `handlers/balance.py`: HTML-отчёт;
+  - `scheduler/jobs.py`: задачи планировщика;
+  - `main.py`: middleware доступа, расписание;
+  - тесты, README, `.env.example`.
+  - Удалены месячные напоминания, ежедневное списание, кнопки оплаты, `handlers/callii.py`, `handlers/wazzup.py`.
+- Тесты: 13 прошли. Миграция дважды прогнана на копии рабочей БД без потерь.
+- Реальные запуски Task:
+  1. `znBF8jFVbjYs4wghh` и `PebHpQoq5SGAA21Kl`: в Task был старый input (нет `BALANCE_*`, нет Streamtele).
+  2. После сохранения Task, запуск `fDCKX5vBFKOdIxQNW`, SUCCEEDED: Callii $93.08, Wazzup ₽1 881.76, подписка Wazzup истекла 29.09.2026, Streamtele ₴677.42. Все числа совпали со скриншотами.
+- Подключён Apify MCP (HTTP, область `local`, `~/.claude.json`): `https://mcp.apify.com/?tools=apify/puppeteer-scraper`.
+  Без npx, на сервере нет Node.js.
+- `APIFY_TOKEN` в `.env` заменён на новый токен (тот же аккаунт Apify).
+- Запуск (по «да» пользователя):
+  - в юните `ExecStart` переключён на `myvenv/bin/python main.py`;
+  - выполнены `systemctl --user enable --now estetico_balance_bot`;
+  - миграция на рабочей БД прошла: добавлено 7 колонок, флаги сброшены;
+  - расписание: отчёт 10:00, Apify 18:00, API каждые 4 часа (Asia/Makassar);
+  - на этом сервере один экземпляр.
+- **Проблема:** `TelegramConflictError`. С этим токеном опрашивает Telegram ещё один экземпляр бота, не на этом сервере (вероятно, сервер из `deploy.yml`).
+- Разовый отчёт в Telegram отправлен вручную. Скриншот Callii не отправлялся: на нём видны логин и пароль.
+  - Запуск Apify `xf00iBDaXLaf29p3b`: SUCCEEDED.
+  - Отчёт за 17.12.2026 21:05:
+    - Zadarma $4.21 🔴;
+    - DIDWW $51.64;
+    - Make 7 822 ⚡ (сброс 04.01.2027);
+    - Streamtele ₴677.42 🔴;
+    - Callii $93.08 (~42 дня);
+    - Wazzup ₽1 881.76 (~4 дня);
+    - подписка Wazzup истекла 29.09.2026 🔴.
+  - Оповещения: низкий баланс Streamtele, истекла подписка Wazzup.
+    По Zadarma оповещения нет: флаг «отправлено» остался с прошлых времён, а сброс касался только сервисов Apify.
+
+- 13:15 UTC: по команде пользователя `SCREENSHOT_MODE=fallback` (копия `.env`: `env_before_screenshot_mode`).
+  Бот перезапущен, работает один экземпляр, режим в конфиге `fallback`.
+  Теперь скриншот уходит, только если число по сервису не прочитано; при ошибке входа уходит DEBUG-снимок.
+
+### Открытые вопросы
+- [ ] Остановить второй экземпляр бота (другой сервер?) и решить, что делать с `deploy.yml`.
+- [ ] Поправить обрезку скриншота Callii в Task: на ней видны логин и пароль. При `fallback` скриншот уйдёт в чат, только если баланс Callii не прочитается.
+- [ ] Сменить пароли Wazzup, Streamtele, Callii и токен Apify: они засветились в переписке.
+- [ ] Убрать `apify-input-balances (1).json` (там пароли) из папки репозитория или добавить в `.gitignore`.
+- [ ] `git push` / merge в `main`: только по команде. Merge в `main` + push запустит деплой.
+
+### Откат
+```bash
+systemctl --user stop estetico_balance_bot
+cd /home/botdev/telegram-balance-bot && git checkout main
+cp ~/backups/telegram-balance-bot_2026-12-17/bot_db_2026-12-17.sqlite3 bot_db.sqlite3
+cp ~/backups/telegram-balance-bot_2026-12-17/estetico_balance_bot.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+```
