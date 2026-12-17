@@ -4,6 +4,21 @@ from dotenv import load_dotenv
 # Load environment variables
 load_dotenv()
 
+def _parse_hours(value: str) -> list:
+    """'10,18' -> [10, 18]; некорректные значения пропускаются."""
+    hours = set()
+    for part in (value or "").split(","):
+        part = part.strip()
+        if part.isdigit() and 0 <= int(part) <= 23:
+            hours.add(int(part))
+    return sorted(hours)
+
+
+def _parse_screenshot_mode(value: str) -> str:
+    value = (value or "").strip().lower()
+    return value if value in ("always", "fallback", "never") else "always"
+
+
 class Config:
     """Application configuration and constants."""
     
@@ -66,10 +81,28 @@ class Config:
 
     # APIFY CONFIG
     # Создайте токен тут: https://console.apify.com/account/integrations
-    APIFY_TOKEN: str = os.getenv("APIFY_TOKEN") 
-    # ID вашего актора Puppeteer (взять из URL актора, например: "username/my-actor")
-    # Или можно запускать по ID задачи (Task ID), если вы сохранили настройки как Task.
+    APIFY_TOKEN: str = os.getenv("APIFY_TOKEN")
+    # Несмотря на имя, здесь ID сохранённой задачи (Task), а не актора.
     APIFY_ACTOR_ID: str = os.getenv("APIFY_ACTOR_ID")
+    # Таймаут запуска актора на стороне Apify, секунды
+    APIFY_RUN_TIMEOUT_SECS: int = int(os.getenv("APIFY_RUN_TIMEOUT_SECS", 600))
+    # Часы (часовой пояс планировщика), в которые запускается проверка через Apify
+    APIFY_CHECK_HOURS: list = _parse_hours(os.getenv("APIFY_CHECK_HOURS", "10,18"))
+    # Час утреннего отчёта (в этот час Apify запускает сам отчёт)
+    MORNING_REPORT_HOUR: int = 10
+
+    # Скриншоты в утреннем отчёте: always | fallback | never
+    SCREENSHOT_MODE: str = _parse_screenshot_mode(os.getenv("SCREENSHOT_MODE", "always"))
+
+    # Пороги низкого баланса по сервисам (имя сервиса в БД -> порог в его валюте)
+    THRESHOLDS: dict = {
+        'Callii': float(os.getenv("THRESHOLD_CALLII", 10)),
+        'Wazzup24 Баланс номера': float(os.getenv("THRESHOLD_WAZZUP", 600)),
+        'Streamtele': float(os.getenv("THRESHOLD_STREAMTELE", 1500)),
+        'DIDWW': float(os.getenv("THRESHOLD_DIDWW", 45)),
+        'Zadarma': float(os.getenv("THRESHOLD_ZADARMA", 10)),
+        'Make': float(os.getenv("THRESHOLD_MAKE", 2000)),
+    }
 
 SETTINGS = Config()
 

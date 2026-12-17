@@ -1,88 +1,65 @@
-# Telegram Balance Monitoring Bot
+# Telegram-бот мониторинга балансов
 
-A robust asynchronous Telegram bot designed to monitor financial balances across various API services (**Zadarma**, **DIDWW**, **Make**) and manual subscription services (**Wazzup**, **Streamtele**, **Callii**).
+Асинхронный бот (aiogram 3, SQLAlchemy + SQLite, APScheduler): следит за балансами сервисов и пишет в один рабочий чат.
 
-The bot runs background scheduled tasks to check for low balances, calculates credit "runway" (burn rate), and notifies a specific administrative chat.
+| Сервис | Откуда баланс | Когда |
+|---|---|---|
+| Zadarma, DIDWW, Make | API | каждые 4 часа |
+| Callii, Wazzup (баланс номера и подписка), Streamtele | задача Apify (вход в кабинет, число + скриншот) | `APIFY_CHECK_HOURS`, по умолчанию 10:00 и 18:00 (Asia/Makassar) |
 
-## Features
+## Возможности
 
-* **API Integration**:
-    * **Zadarma & DIDWW**: Real-time balance checking.
-    * **Make (Integromat)**: Monitoring of "Operations" credits, automatic subscription date synchronization, and advanced "Burn Rate" calculation (predicts if credits will run out before the monthly reset).
-* **Manual Tracking**: State management for services without APIs (Wazzup, Callii) via FSM (Finite State Machine).
-* **Recurring Payments**: Automatic tracking of monthly subscriptions and daily usage costs.
-* **Smart Alerts**:
-    * Low balance notifications.
-    * Monthly payment reminders (1 day in advance).
-    * "Friday Look-ahead": Checks if funds will last through the weekend.
-    * Daily top-up reminders for high-consumption services.
-* **Security**: Restricted access to a specific target chat ID.
+* **Утренний отчёт в 10:00**: один запуск Apify, опрос API, один текст по всем сервисам, затем скриншоты (`SCREENSHOT_MODE`).
+  * 🟢 в норме, 🔴 ниже порога, ⚪ баланс не прочитан: показаны последнее значение, его дата и причина.
+  * Для Callii и Wazzup есть прогноз «хватит примерно на N дней» (по `daily_cost`).
+  * Для Make показана дата сброса операций.
+* **Оповещения**:
+  * низкий баланс: одно сообщение, повтор только после подъёма выше порога и нового падения;
+  * подписка Wazzup: истекла или до конца осталось 3 дня и меньше, одно сообщение на каждую дату окончания;
+  * ошибка чтения: одно сообщение при переходе в ошибку; когда чтение восстановится, это будет отмечено в ближайшем отчёте.
+  * Оповещения идут только по свежим данным. Если чтение не удалось, старый баланс в БД не меняется.
+* **/balance**: сохранённые значения с временем проверки. API-сервисы опрашиваются сразу, Apify не запускается.
+* **Доступ**: бот отвечает только в чате `TARGET_CHAT_ID`.
 
-## Tech Stack
+## Apify
 
-* **Python 3.10+**
-* **aiogram 3.x**: Asynchronous framework for Telegram Bot API.
-* **SQLAlchemy + aiosqlite**: Asynchronous ORM for SQLite database.
-* **aiohttp**: Asynchronous HTTP client for API requests.
+`APIFY_ACTOR_ID` содержит ID сохранённой **задачи** (Task). Запуск ограничен `APIFY_RUN_TIMEOUT_SECS`, бот ждёт на 90 с дольше. Даже если запуск не `SUCCEEDED`, бот читает все записи, которые успели сохраниться. Два запуска одновременно не идут.
 
-## Installation
+Ожидаемые записи key-value store:
 
-1.  **Clone the repository:**
-    ```bash
-    git clone [https://github.com/derssen/telegram-balance-bot.git](https://github.com/derssen/telegram-balance-bot.git)
-    cd telegram-balance-bot
-    ```
+| Ключ | Содержимое |
+|---|---|
+| `BALANCE_CALLII`, `BALANCE_WAZZUP`, `BALANCE_STREAMTELE` | JSON `{"ok", "balance", "currency", "raw", "checkedAt", "error"}`, у Wazzup ещё `subscriptionEnd`, `subscriptionStatus` |
+| `SCREENSHOT_CALLII`, `SCREENSHOT_WAZZUP`, `SCREENSHOT_STREAMTELE` | PNG |
+| `DEBUG_WAZZUP_FAIL`, `DEBUG_STREAMTELE_FAIL` | PNG, только при ошибке входа |
 
-2.  **Create a virtual environment:**
-    ```bash
-    python -m venv venv
-    source venv/bin/activate  # Windows: venv\Scripts\activate
-    ```
+## Установка
 
-3.  **Install dependencies:**
-    ```bash
-    pip install -r requirements.txt
-    ```
+```bash
+python3 -m venv myvenv
+myvenv/bin/pip install -r requirements.txt
+cp .env.example .env   # заполнить
+myvenv/bin/python main.py
+```
 
-4.  **Configuration:**
-    Create a `.env` file in the root directory:
-    ```env
-    # Telegram
-    BOT_TOKEN=your_bot_token
-    TARGET_CHAT_ID=your_admin_chat_id
+Пороги и прочие настройки описаны в `.env.example`. При старте миграция БД добавляет недостающие колонки. Повторный запуск безопасен.
 
-    # Database
-    DATABASE_URL=sqlite+aiosqlite:///bot_db.sqlite3
+## Тесты
 
-    # API Credentials (leave empty to disable service)
-    ZADARMA_KEY=
-    ZADARMA_SECRET=
-    DIDWW_KEY=
+```bash
+myvenv/bin/pip install -r requirements-dev.txt
+myvenv/bin/python -m pytest
+```
 
-    # Make (Integromat)
-    MAKE_API_KEY=your_token
-    MAKE_ORG_ID=your_org_id
-    MAKE_ZONE=eu1  # 'eu1' (default) or 'us1'
+Тесты подменяют Telegram, Apify и API и работают на временной БД.
 
-    # Manual Services Costs
-    WAZZUP_DAILY_COST=400.0
-    CALLII_DAILY_COST=2.2
-    ```
+## Структура
 
-5.  **Run the bot:**
-    ```bash
-    python main.py
-    ```
-
-## Project Structure
-
-* `main.py`: Entry point and scheduler loop.
-* `config.py`: Configuration and environment variable management.
-* `db/`: Database models and initialization.
-* `handlers/`: Telegram message and callback handlers.
-* `services/`: External API clients (Zadarma, DIDWW, Make).
-* `scheduler/`: Background job logic (API checks, daily deductions, planned alerts).
-
-## License
-
-This project is open-source and available under the MIT License.
+* `main.py`: запуск, middleware (доступ, сессия БД), расписание.
+* `config.py`: настройки из `.env`.
+* `db/models.py`: модель `Service` и миграции.
+* `services/api_clients.py`: клиенты Zadarma, DIDWW, Make.
+* `services/apify_export.py`: запуск задачи Apify и разбор записей.
+* `services/monitor.py`: запись балансов в БД и оповещения.
+* `handlers/balance.py`: текст отчёта и `/balance`.
+* `scheduler/jobs.py`: задачи планировщика (утренний отчёт, проверки).

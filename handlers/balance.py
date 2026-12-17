@@ -1,101 +1,91 @@
 # handlers/balance.py
-from aiogram import Router
+import html
+
+from aiogram import Bot, Router
 from aiogram.filters import Command
 from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from db.models import Service
-from services.api_clients import API_CLIENTS
-from config import SETTINGS
+from services.monitor import (
+    SUBSCRIPTION_SERVICE, check_api_services, display_name, fmt_amount, fmt_dt,
+    fmt_threshold, forecast_text, now_local, plural_days, subscription_state, threshold_for,
+)
 
 router = Router()
 
-CURRENCY_SYMBOLS = {
-    'USD': '$', 'EUR': '€', 'RUB': '₽', 'UAH': '₴', 'Ops': '⚡',
-}
-
 DISPLAY_ORDER = [
-    'Zadarma', 'DIDWW', 'Make', 'Streamtele', 
-    'Callii', 'Wazzup24 Подписка', 'Wazzup24 Баланс номера'
+    'Zadarma', 'DIDWW', 'Make', 'Streamtele',
+    'Callii', 'Wazzup24 Баланс номера', 'Wazzup24 Подписка',
 ]
 
-async def get_balance_report_text(session: AsyncSession, exclude_names: list = None) -> str:
-    """
-    Генерирует текстовый отчет.
-    exclude_names: список названий сервисов, которые НЕ надо включать в отчет.
-    """
-    if exclude_names is None:
-        exclude_names = []
 
-    stmt = select(Service)
-    result = await session.execute(stmt)
-    services_unsorted = result.scalars().all()
-    services_map = {s.name: s for s in services_unsorted}
-    
-    response_parts = ["💰 **Текущие балансы сервисов:**"]
-    
+def _subscription_line(service: Service) -> str:
+    end = service.subscription_end
+    end_str = end.strftime('%d.%m.%Y') if end else None
+    expired, days_left = subscription_state(end, service.subscription_status)
+    if expired:
+        return f"🔴 {display_name(service.name)}: истекла" + (f" {end_str}" if end_str else "")
+    if days_left is None:
+        status = html.escape(service.subscription_status or "нет даты окончания")
+        return f"⚪ {display_name(service.name)}: {status}"
+    if days_left <= 3:
+        return (f"🔴 {display_name(service.name)}: заканчивается {end_str} "
+                f"(через {days_left} {plural_days(days_left)})")
+    return f"🟢 {display_name(service.name)}: до {end_str}"
+
+
+def _service_line(service: Service, show_times: bool) -> str:
+    name = display_name(service.name)
+
+    # Баланс не прочитан при последней проверке или ещё ни разу не читался
+    if service.last_check_error is not None or service.balance_updated_at is None:
+        reason = html.escape(service.last_check_error) if service.last_check_error else "ещё не проверялся"
+        if service.balance_updated_at is None:
+            return f"⚪ {name}: нет данных, {reason}"
+        if service.name == SUBSCRIPTION_SERVICE:
+            end = service.subscription_end.strftime('%d.%m.%Y') if service.subscription_end else "дата неизвестна"
+            last = f"окончание {end}, проверено {fmt_dt(service.balance_updated_at)}"
+        else:
+            last = f"{fmt_amount(service.last_balance, service.currency)} от {fmt_dt(service.balance_updated_at)}"
+        return f"⚪ {name}: не прочитан ({last}), {reason}"
+
+    if service.name == SUBSCRIPTION_SERVICE:
+        line = _subscription_line(service)
+    else:
+        threshold = threshold_for(service.name)
+        low = threshold is not None and service.last_balance < threshold
+        line = f"{'🔴' if low else '🟢'} {name}: {fmt_amount(service.last_balance, service.currency)}"
+        if low:
+            line += f" (порог {fmt_threshold(threshold, service.currency)})"
+        if service.name == 'Make' and service.next_monthly_alert:
+            line += f" (сброс {service.next_monthly_alert.strftime('%d.%m.%Y')})"
+        forecast = forecast_text(service.last_balance, service.daily_cost)
+        if forecast:
+            line += f", {forecast}"
+
+    if service.read_recovered_at:
+        line += " ✅ чтение восстановлено"
+    if show_times:
+        line += f" <i>({fmt_dt(service.balance_updated_at)})</i>"
+    return line
+
+
+async def get_balance_report_text(session: AsyncSession, show_times: bool = False) -> str:
+    """Один текст (HTML) по всем сервисам из сохранённых значений БД."""
+    services = {s.name: s for s in (await session.execute(select(Service))).scalars().all()}
+    parts = [f"💰 <b>Балансы на {now_local().strftime('%d.%m.%Y %H:%M')}</b>", ""]
     for name in DISPLAY_ORDER:
-        # Пропускаем исключенные сервисы
-        if name in exclude_names:
-            continue
-            
-        service = services_map.get(name)
-        if not service: continue
-            
-        sym = CURRENCY_SYMBOLS.get(service.currency, '$')
-        display_amount = 0.0
-        status_suffix = ""
-        is_subscription = False
-        
-        # Логика определения типа сервиса (API / Подписка / Ручной)
-        if name in API_CLIENTS:
-            # (Логика API такая же, как была...)
-            client = API_CLIENTS[name]
-            try:
-                real_balance = await client.get_balance()
-                if real_balance is not None:
-                    service.last_balance = real_balance
-                    display_amount = real_balance
-                    status_suffix = "(API)"
-                else:
-                    display_amount = service.last_balance
-                    status_suffix = "(Ошибка API)"
-            except Exception:
-                display_amount = service.last_balance
-                status_suffix = "(Сбой API)"
-        elif service.monthly_fee and service.monthly_fee > 0:
-            display_amount = service.monthly_fee
-            is_subscription = True
-        else:
-            display_amount = service.last_balance
-            status_suffix = "(примерно)"
+        service = services.get(name)
+        if service:
+            parts.append(_service_line(service, show_times))
+    return "\n".join(parts)
 
-        # Форматирование и обновление БД
-        if name in API_CLIENTS and status_suffix == "(API)":
-             # Сохраняем актуальный баланс только если API сработал
-             await session.commit() 
-
-        amount_fmt = f"{int(display_amount)}" if service.currency == 'Ops' else f"{display_amount:.2f}"
-        
-        if is_subscription:
-            line = f"• **{name}:** Подписка: `{sym}{amount_fmt}`"
-        else:
-            line = f"• **{name}:** `{sym}{amount_fmt}` {status_suffix}"
-            
-        response_parts.append(line)
-
-        # Даты
-        alert_date = service.next_alert_date or service.next_monthly_alert
-        if alert_date:
-            date_str = alert_date.strftime('%Y-%m-%d')
-            label = "Сброс:" if name == 'Make' else "След. оплата:"
-            response_parts.append(f"  _{label}_ {date_str}")
-
-    return '\n'.join(response_parts)
 
 @router.message(Command("balance"))
-async def handle_balance_command(message: Message, session: AsyncSession):
-    # Обычный вызов - показываем ВСЕ сервисы (exclude_names=[])
-    text = await get_balance_report_text(session)
+async def handle_balance_command(message: Message, session: AsyncSession, bot: Bot):
+    # API-сервисы опрашиваются сразу; Callii, Wazzup, Streamtele — сохранённые значения (Apify не запускается)
+    await check_api_services(bot, session)
+    text = await get_balance_report_text(session, show_times=True)
     await message.answer(text)

@@ -6,3 +6,6 @@ aiosqlite
 pytz
 greenlet
 python-dateutil
+apscheduler==3.11.2
+# Код рассчитан на API 3.x (ApifyClientAsync, Run-объект, run_timeout: timedelta)
+apify-client==3.6.0
