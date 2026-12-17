@@ -12,7 +12,8 @@ from aiogram.types import TelegramObject
 from config import SETTINGS
 from db.models import init_db, initialize_services
 # Импортируем новую функцию deduct_daily_balances
-from scheduler.jobs import check_api_balances, check_planned_alerts, deduct_daily_balances 
+from scheduler.jobs import check_all_balances, deduct_daily_balances, send_morning_report
+from apscheduler.schedulers.asyncio import AsyncIOScheduler # <--- NEW
 from handlers import callii as callii_handlers
 from handlers import balance as balance_handlers
 from handlers import wazzup as wazzup_handlers
@@ -110,54 +111,63 @@ async def scheduler_loop(bot: Bot, session_factory):
             await asyncio.sleep(60)
 
 async def main():
-    """Application entry point."""
-    
-    # 1. Database Initialization
+    # 1. Init DB
     session_factory = await init_db(SETTINGS.DATABASE_URL)
+    # Мы передаем саму фабрику, функция сама откроет сессию внутри себя
     await initialize_services(session_factory)
-    
-    # 2. Bot Setup
+
+    # 2. Init Bot
     bot = Bot(token=SETTINGS.BOT_TOKEN, default=DefaultBotProperties(parse_mode="Markdown"))
     dp = Dispatcher(storage=MemoryStorage())
     
-    # 3. Middleware Registration
+    # 3. Middleware
     db_middleware = DBSessionMiddleware(session_factory)
-    chat_filter = TargetChatFilter()
+    dp.update.middleware(db_middleware)
     
-    routers = [
-        balance_handlers.router,
-        callii_handlers.router,
-        wazzup_handlers.router
-    ]
-    
-    # Apply middlewares to all routers and the dispatcher
-    for r in routers + [dp]:
-        # Filter first, then DB injection
-        r.message.middleware(chat_filter)
-        r.callback_query.middleware(chat_filter)
-        
-        r.message.middleware(db_middleware)
-        r.callback_query.middleware(db_middleware)
-        
-    # 4. Include Routers
-    dp.include_routers(*routers)
+    # 4. Routers
+    dp.include_router(balance_handlers.router)
+    dp.include_router(callii_handlers.router)
+    dp.include_router(wazzup_handlers.router)
 
     @dp.message(Command("start"))
     async def command_start_handler(message: types.Message) -> None:
-        await message.answer(
-            "👋 **Система мониторинга активна.**\n\n"
-            "Я работаю в фоновом режиме. Используйте /balance для проверки статуса."
-        )
+        await message.answer("👋 **Система мониторинга активна.**")
 
-    # 5. Start Scheduler & Polling
-    scheduler_task = asyncio.create_task(scheduler_loop(bot, session_factory))
-    
-    logger.info("Bot started...")
+    # 5. SCHEDULER (Настройка расписания)
+    scheduler = AsyncIOScheduler(timezone="Asia/Makassar") # Используйте ваш часовой пояс из конфига
+
+    # Каждое утро в 10:00 - Большой отчет
+    scheduler.add_job(
+        send_morning_report, 
+        'cron', 
+        hour=10, 
+        minute=0, 
+        args=[bot, session_factory]
+    )
+
+    # Каждые 4 часа - проверка балансов
+    scheduler.add_job(
+        check_all_balances,  # <--- ИЗМЕНЕНО НАЗВАНИЕ
+        'interval',
+        hours=4,
+        args=[bot, session_factory] # <--- Передаем session_factory
+    )
+
+    # Раз в сутки (ночью) - списание дневных расходов
+    scheduler.add_job(
+        deduct_daily_balances,
+        'cron',
+        hour=0,
+        minute=5,
+        args=[session_factory]
+    )
+
+    scheduler.start()
+    logger.info("Scheduler started. Jobs scheduled.")
+
     try:
         await dp.start_polling(bot)
     finally:
-        scheduler_task.cancel()
-        await scheduler_task
         await bot.session.close()
 
 if __name__ == "__main__":

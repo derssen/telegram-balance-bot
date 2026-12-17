@@ -64,6 +64,13 @@ class Config:
         'Make': bool(os.getenv("MAKE_API_KEY") and os.getenv("MAKE_ORG_ID")),
     }
 
+    # APIFY CONFIG
+    # Создайте токен тут: https://console.apify.com/account/integrations
+    APIFY_TOKEN: str = os.getenv("APIFY_TOKEN") 
+    # ID вашего актора Puppeteer (взять из URL актора, например: "username/my-actor")
+    # Или можно запускать по ID задачи (Task ID), если вы сохранили настройки как Task.
+    APIFY_ACTOR_ID: str = os.getenv("APIFY_ACTOR_ID")
+
 SETTINGS = Config()
 
 if not SETTINGS.BOT_TOKEN or SETTINGS.TARGET_CHAT_ID == -1:
