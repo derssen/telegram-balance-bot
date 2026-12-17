@@ -117,9 +117,25 @@
 - Пользователь добавил deploy-ключ `telegram_balance_bot_deploy`. Ветка `feature/apify-real-balances` запушена на GitHub.
   `origin` теперь смотрит на `github-balance-bot:derssen/telegram-balance-bot.git`. Merge в `main` не делался.
 
+### deploy.yml под этот сервер
+- Путь `/home/botdev/telegram-balance-bot`, окружение `myvenv`, пользовательский сервис `systemctl --user` (без sudo, linger включён).
+- Шаги деплоя:
+  1. сначала job `test` (pytest на Python 3.11);
+  2. затем `git merge --ff-only origin/main`: при локальных правках деплой падает и ничего не теряет;
+  3. `pip install -r requirements.txt`;
+  4. бэкап БД в `~/backups/telegram-balance-bot-deploy/` (хранятся последние 30);
+  5. перезапуск и проверка, что сервис `active`.
+- `concurrency`: два деплоя одновременно не идут.
+- Секреты нужно сверить:
+  - `HOST` = 5.188.21.174;
+  - `USERNAME` = botdev;
+  - `SSH_KEY` = приватный ключ `github-actions` (его публичная часть есть в `authorized_keys`).
+- Проверено: YAML и скрипт синтаксически корректны. На чистой копии без `.env` 30 тестов прошли, 2 пропущены (нет копий БД).
+
 ### Открытые вопросы
 - [x] Второй экземпляр отключён отзывом токена.
-- [ ] Решить, что делать с `deploy.yml`: он деплоит на старый сервер (`/home/bot/...`).
+- [x] `deploy.yml` переведён на этот сервер.
+- [ ] Сверить секреты `HOST`, `USERNAME`, `SSH_KEY` в GitHub перед первым merge в `main`.
 - [x] Обрезка скриншота Callii исправлена в Task: теперь видна только строка «Баланс».
 - [ ] Сменить пароли Wazzup, Streamtele, Callii и токен Apify: они засветились в переписке.
 - [x] `apify-input*.json` перенесены в бэкапы, маска в `.gitignore`.

@@ -5,29 +5,60 @@ on:
     branches:
       - main  # Срабатывает при пуше в ветку main
 
+# Не запускать два деплоя одновременно
+concurrency:
+  group: deploy-balance-bot
+  cancel-in-progress: false
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"  # как на сервере
+      - name: Тесты
+        run: |
+          pip install -r requirements-dev.txt
+          python -m pytest -q
+
   deploy:
+    needs: test  # без зелёных тестов на сервер не выкатываем
     runs-on: ubuntu-latest
     steps:
       - name: Deploy via SSH
         uses: appleboy/ssh-action@master
         with:
+          # Секреты репозитория: HOST — этот сервер, USERNAME — botdev,
+          # SSH_KEY — приватный ключ, чей публичный есть в ~botdev/.ssh/authorized_keys
           host: ${{ secrets.HOST }}
           username: ${{ secrets.USERNAME }}
           key: ${{ secrets.SSH_KEY }}
           port: 22
           script: |
-            # 1. Переходим в папку с ботом (УКАЖИ СВОЙ ПУТЬ!)
-            cd /home/bot/telegram-balance-bot/
-            
-            # 2. Скачиваем изменения
-            git fetch --all
-            git reset --hard origin/main
-            
-            # 3. Активируем виртуальное окружение и обновляем библиотеки (если надо)
-            source venv/bin/activate
-            pip install -r requirements.txt
-            
-            # 4. Перезапускаем бота
-            sudo systemctl daemon-reload 
-            sudo systemctl restart estetico_balance_bot 
+            set -euo pipefail
+            APP=/home/botdev/telegram-balance-bot
+            BACKUPS=/home/botdev/backups/telegram-balance-bot-deploy
+            cd "$APP"
+
+            # 1. Код: только fast-forward до origin/main.
+            #    Если в папке есть незакоммиченные правки или локальные коммиты — деплой падает, ничего не теряя.
+            git fetch origin main
+            git checkout main
+            git merge --ff-only origin/main
+
+            # 2. Зависимости (рабочее окружение на этом сервере — myvenv, Python 3.11)
+            myvenv/bin/pip install -q -r requirements.txt
+
+            # 3. Бэкап БД: при старте бот может выполнить миграцию. Храним последние 30.
+            mkdir -p "$BACKUPS"
+            sqlite3 bot_db.sqlite3 ".backup '$BACKUPS/bot_db_$(date -u +%Y%m%d_%H%M%S).sqlite3'"
+            ls -1t "$BACKUPS"/bot_db_*.sqlite3 | tail -n +31 | xargs -r rm --
+
+            # 4. Перезапуск пользовательского сервиса (без sudo; у botdev включён linger)
+            export XDG_RUNTIME_DIR=/run/user/$(id -u)
+            systemctl --user restart estetico_balance_bot
+            sleep 15
+            systemctl --user is-active estetico_balance_bot
+            journalctl --user -u estetico_balance_bot --since "-20s" --no-pager | tail -n 20 || true
