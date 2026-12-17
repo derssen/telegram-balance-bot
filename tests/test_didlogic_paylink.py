@@ -259,13 +259,17 @@ async def test_new_link_allowed_after_cooldown(bot, session_factory, use_apify, 
     assert fake.paylink_starts == 2
 
 
-# 7. Миграция дважды на копии рабочей БД
-async def test_migration_v2_twice_on_prod_copy(tmp_path):
-    backups = sorted(Path.home().glob("backups/telegram-balance-bot_*/bot_db_*.sqlite3"))
-    if not backups:
-        pytest.skip("нет копии рабочей БД")
+# 7. Миграция дважды на копиях рабочей БД: исходной (v0) и текущей (уже после v1)
+BACKUP_DIR = Path.home() / "backups" / "telegram-balance-bot_2026-12-17"
+
+
+@pytest.mark.parametrize("backup_name", ["bot_db_2026-12-17.sqlite3", "bot_db_before_v2.sqlite3"])
+async def test_migration_v2_twice_on_prod_copy(tmp_path, backup_name):
+    src = BACKUP_DIR / backup_name
+    if not src.exists():
+        pytest.skip(f"нет копии {backup_name}")
     db = tmp_path / "copy.sqlite3"
-    shutil.copy(backups[-1], db)
+    shutil.copy(src, db)
 
     def snapshot():
         con = sqlite3.connect(db)
@@ -277,7 +281,7 @@ async def test_migration_v2_twice_on_prod_copy(tmp_path):
         con.close()
         return rows, flags, ver, cols
 
-    before, flags_before, _, _ = snapshot()
+    before, flags_before, ver_before, _ = snapshot()
     assert flags_before["Zadarma"] == 1  # старый флаг, из-за которого не было оповещения
 
     sf = await init_db(f"sqlite+aiosqlite:///{db}")
@@ -287,8 +291,11 @@ async def test_migration_v2_twice_on_prod_copy(tmp_path):
     assert [r[1] for r in after1[len(before):]] == ["Didlogic"]
     assert after1[-1][3:6] == ("USD", None, 8.0)
     assert ver1 == 2
-    for name in ("Zadarma", "DIDWW", "Make", "Callii", "Streamtele"):
+    for name in ("Zadarma", "DIDWW", "Make"):
         assert flags1[name] == 0
+    for name in ("Callii", "Streamtele", "Wazzup24 Баланс номера", "Wazzup24 Подписка"):
+        # v0: сбрасывает v1; v1: флаги уже по новым правилам, v2 их не трогает
+        assert flags1[name] == (0 if ver_before == 0 else flags_before[name])
 
     # флаг, выставленный уже по новым правилам, второй старт не трогает
     con = sqlite3.connect(db)
