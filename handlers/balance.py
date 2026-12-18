@@ -9,7 +9,7 @@ from sqlalchemy.future import select
 
 from db.models import Service
 from services.monitor import (
-    SUBSCRIPTION_SERVICE, check_api_services, display_name, fmt_amount, fmt_dt,
+    SUBSCRIPTION_SERVICE, check_api_services, disabled_db_names, display_name, fmt_amount, fmt_dt,
     fmt_threshold, forecast_text, now_local, plural_days, subscription_state, threshold_for,
 )
 
@@ -76,7 +76,10 @@ async def get_balance_report_text(session: AsyncSession, show_times: bool = Fals
     """Один текст (HTML) по всем сервисам из сохранённых значений БД."""
     services = {s.name: s for s in (await session.execute(select(Service))).scalars().all()}
     parts = [f"💰 <b>Балансы на {now_local().strftime('%d.%m.%Y %H:%M')}</b>", ""]
+    disabled = disabled_db_names()
     for name in DISPLAY_ORDER:
+        if name in disabled:
+            continue
         service = services.get(name)
         if service:
             parts.append(_service_line(service, show_times))
@@ -85,7 +88,7 @@ async def get_balance_report_text(session: AsyncSession, show_times: bool = Fals
 
 @router.message(Command("balance"))
 async def handle_balance_command(message: Message, session: AsyncSession, bot: Bot):
-    # API-сервисы опрашиваются сразу; Callii, Wazzup, Streamtele — сохранённые значения (Apify не запускается)
+    # API-сервисы опрашиваются сразу; сервисы Apify — сохранённые значения (Apify не запускается)
     await check_api_services(bot, session)
     text = await get_balance_report_text(session, show_times=True)
     await message.answer(text)

@@ -93,6 +93,8 @@ async def send_screenshots(bot: Bot, result: ApifyResult, mode: str = None):
     if mode == 'never':
         return
     for data in result.services.values():
+        if data.key in SETTINGS.DISABLED_SERVICES:
+            continue
         try:
             if data.screenshot and (mode == 'always' or not data.ok):
                 caption = f"📸 {html.escape(data.label)}"

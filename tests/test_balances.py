@@ -280,3 +280,18 @@ async def test_apify_start_failure_marks_all_unread(bot, session_factory, use_ap
     for name in ("Callii", "Streamtele", "Wazzup24 Баланс номера", "Wazzup24 Подписка", "Didlogic"):
         assert "401" in (await get(session_factory, name)).last_check_error
     assert len([t for _, t in bot.messages if "Не удалось прочитать" in t]) == 1
+
+
+# Отключённый сервис (DISABLED_SERVICES=wazzup): нет в отчёте, нет оповещений и скриншотов, БД не трогается
+async def test_disabled_wazzup_hidden(bot, session_factory, use_apify, monkeypatch):
+    from config import SETTINGS
+    monkeypatch.setattr(SETTINGS, "DISABLED_SERVICES", frozenset({"wazzup"}))
+    # низкий баланс номера и истёкшая подписка — оповещений быть не должно
+    use_apify(FakeApify(make_records(wazzup=10)))
+    await send_morning_report(bot, session_factory)
+
+    assert not any("Wazzup" in t for _, t in bot.messages), bot.messages
+    assert len(bot.photos) == 3
+    assert (await get(session_factory, "Wazzup24 Баланс номера")).balance_updated_at is None
+    assert (await get(session_factory, "Wazzup24 Подписка")).subscription_end is None
+    assert (await get(session_factory, "Callii")).last_balance == 98.65

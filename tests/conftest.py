@@ -19,6 +19,7 @@ os.environ.update({
     "APIFY_ACTOR_ID": "test-task",
     "APIFY_RUN_TIMEOUT_SECS": "600",
     "SCREENSHOT_MODE": "always",
+    "DISABLED_SERVICES": "",
     "ZADARMA_KEY": "", "ZADARMA_SECRET": "", "DIDWW_KEY": "",
     "MAKE_API_KEY": "", "MAKE_ORG_ID": "", "WAZZUP_TOKEN": "",
     "CALLII_DAILY_COST": "2.2", "WAZZUP_DAILY_COST": "400",

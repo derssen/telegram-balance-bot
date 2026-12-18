@@ -34,6 +34,20 @@ DISPLAY_NAMES = {
     'Wazzup24 Подписка': 'Wazzup, подписка',
 }
 
+# Ключ сервиса Apify -> имена строк в БД
+APIFY_DB_NAMES = {
+    'callii': ('Callii',),
+    'wazzup': ('Wazzup24 Баланс номера', SUBSCRIPTION_SERVICE),
+    'streamtele': ('Streamtele',),
+    'didlogic': ('Didlogic',),
+}
+
+
+def disabled_db_names() -> set:
+    """Имена сервисов в БД, отключённых через DISABLED_SERVICES."""
+    return {name for key in SETTINGS.DISABLED_SERVICES for name in APIFY_DB_NAMES.get(key, ())}
+
+
 CURRENCY_SIGNS = {'USD': '$', 'EUR': '€', 'RUB': '₽', 'UAH': '₴', 'Ops': '⚡'}
 
 
@@ -274,7 +288,9 @@ def readings_from_apify(result: ApifyResult) -> dict:
     else:
         reason = wazzup.error if not wazzup.ok else "актор не вернул данные подписки"
         readings[SUBSCRIPTION_SERVICE] = Reading(ok=False, error=reason)
-    return readings
+
+    disabled = disabled_db_names()
+    return {name: r for name, r in readings.items() if name not in disabled}
 
 
 async def apply_apify_result(bot: Bot, session: AsyncSession, result: ApifyResult,

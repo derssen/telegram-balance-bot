@@ -19,6 +19,10 @@ def _parse_screenshot_mode(value: str) -> str:
     return value if value in ("always", "fallback", "never") else "always"
 
 
+def _parse_keys(value: str) -> frozenset:
+    return frozenset(k.strip().lower() for k in (value or "").split(",") if k.strip())
+
+
 class Config:
     """Application configuration and constants."""
     
@@ -94,6 +98,10 @@ class Config:
 
     # Скриншоты в утреннем отчёте: always | fallback | never
     SCREENSHOT_MODE: str = _parse_screenshot_mode(os.getenv("SCREENSHOT_MODE", "always"))
+
+    # Отключённые сервисы Apify (callii, wazzup, streamtele, didlogic): не показываются
+    # в отчёте, по ним нет оповещений и скриншотов, значения в БД не обновляются
+    DISABLED_SERVICES: frozenset = _parse_keys(os.getenv("DISABLED_SERVICES", "wazzup"))
 
     # Сумма пополнения Streamtele в ссылке на оплату, ₴ (целое)
     STREAMTELE_TOPUP_AMOUNT: int = int(os.getenv("STREAMTELE_TOPUP_AMOUNT", 1500))
